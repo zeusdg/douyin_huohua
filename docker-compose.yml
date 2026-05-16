@@ -1,0 +1,71 @@
+version: '3.8'
+
+services:
+  db:
+    image: mysql:8.0
+    container_name: douyin_spark_mysql
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword123
+      MYSQL_DATABASE: douyin_db
+    volumes:
+      - ./mysql_data:/var/lib/mysql
+    command: --default-authentication-plugin=mysql_native_password
+
+  # 引入 Redis 作为高速消息队列与状态缓存枢纽
+  redis:
+    image: redis:alpine
+    container_name: douyin_spark_redis
+    restart: always
+    # 【核心修复】：去掉端口映射，纯内部通信，不与宿主机抢 6379 端口
+    # ports:
+    #   - "6379:6379"
+
+  douyin-spark-web:
+    build: .
+    container_name: douyin_spark_web
+    restart: always
+    ports:
+      - "5009:5009"
+    environment:
+      - DB_URI=mysql+pymysql://root:rootpassword123@db:3306/douyin_db
+      - REDIS_URL=redis://redis:6379/0
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin123}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-adminadmin}
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-ADMIN_TOKEN}
+    depends_on:
+      - db
+      - redis
+
+  # 引入 Celery 分布式工作节点（默认开启 5 个高并发处理槽位）
+  celery-worker:
+    build: .
+    container_name: douyin_spark_celery
+    restart: always
+    # concurrency=5 表示最多允许同时跑5个无头浏览器发火花，可根据你服务器的CPU/内存随时调高
+    command: celery -A web_app.celery_app worker --loglevel=info --concurrency=5
+    environment:
+      - DB_URI=mysql+pymysql://root:rootpassword123@db:3306/douyin_db
+      - REDIS_URL=redis://redis:6379/0
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin123}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-adminadmin}
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-ADMIN_TOKEN}
+    depends_on:
+      - db
+      - redis
+
+  scheduler:
+    build: .
+    container_name: douyin_spark_scheduler
+    restart: always
+    command: python scheduler.py
+    environment:
+      - DB_URI=mysql+pymysql://root:rootpassword123@db:3306/douyin_db
+      - REDIS_URL=redis://redis:6379/0
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin123}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-adminadmin}
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-ADMIN_TOKEN}
+    depends_on:
+      - db
+      - redis
+      - celery-worker
